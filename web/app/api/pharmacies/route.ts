@@ -49,6 +49,7 @@ export async function DELETE(req: NextRequest) {
   const userId = await getSessionUserId();
   if (!userId) return unauthorizedJson();
   const id = Number(req.nextUrl.searchParams.get("id"));
+  if (!Number.isInteger(id) || id <= 0) return Response.json({ error: "bad_request" }, { status: 400 });
   const [gone] = await query<{ preferred: boolean }>(
 `DELETE FROM pharmacies
 WHERE pharmacy_id = $2

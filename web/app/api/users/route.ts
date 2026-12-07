@@ -7,6 +7,16 @@ import { getSessionUserId, unauthorizedJson } from "@/lib/session";
 import { upsertMedication, syncMedReminders, cleanMed } from "@/lib/medications";
 import { importVisits } from "@/lib/importVisits";
 import { computeTimeline, computeTherapyTimeline } from "@/lib/engine";
+import { allow, tooMany } from "@/lib/rateLimit";
+
+const CARE_TYPES = ["psychiatry", "therapy", "both"] as const;
+const str = (v: unknown, max: number) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
+const isDate = (v: unknown): v is string => {
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v; // rejects 2026-02-31
+};
+const coord = (v: unknown, lim: number) => (typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= lim ? v : null);
 
 const todayET = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" }); // YYYY-MM-DD
 
@@ -45,10 +55,28 @@ async function zipToCoords(zip?: string) {
 export async function POST(req: Request) {
   const sessionUser = await getSessionUserId();
   if (!sessionUser) return unauthorizedJson();
-  const b = (await req.json()) as Body;
-  if (!b.insurancePlan || !b.careType) {
+  const raw = await req.json().catch(() => null);
+  if (!raw || typeof raw !== "object") return Response.json({ error: "bad_request" }, { status: 400 });
+  const b = raw as Body;
+  const insurancePlan = str(b.insurancePlan, 80);
+  if (!insurancePlan || !CARE_TYPES.includes(b.careType)) {
     return Response.json({ error: "missing_fields" }, { status: 400 });
   }
+  b.insurancePlan = insurancePlan;
+  b.displayName = str(b.displayName, 60) ?? undefined;
+  b.phone = str(b.phone, 30)?.replace(/[^\d+()\-. ]/g, "") || undefined;
+  b.homeZip = typeof b.homeZip === "string" && /^\d{5}$/.test(b.homeZip) ? b.homeZip : undefined;
+  b.homeLat = coord(b.homeLat, 90) ?? undefined;
+  b.homeLng = coord(b.homeLng, 180) ?? undefined;
+  if (!isLang(b.preferredLanguage)) b.preferredLanguage = "en";
+  if (b.therapy) {
+    const cadence = Math.round(Number(b.therapy.cadenceDays));
+    if (!isDate(b.therapy.lastSessionDate) || !Number.isFinite(cadence) || cadence < 1 || cadence > 180) {
+      return Response.json({ error: "bad_therapy" }, { status: 400 });
+    }
+    b.therapy = { lastSessionDate: b.therapy.lastSessionDate, cadenceDays: cadence };
+  }
+  if (b.homeZip && b.homeLat == null && !(await allow(`zip:${sessionUser}`, 20, 3600))) return tooMany();
 
   const today = todayET();
   const coords = (b.homeLat != null && b.homeLng != null)
@@ -117,6 +145,7 @@ export async function PATCH(req: Request) {
   if (typeof b.insurancePlan === "string" && b.insurancePlan.trim()) add("insurance_plan", b.insurancePlan.trim().slice(0, 80));
   if (isLang(b.preferredLanguage)) add("preferred_language", b.preferredLanguage);
   if (typeof b.homeZip === "string" && /^\d{5}$/.test(b.homeZip)) {
+    if (!(await allow(`zip:${userId}`, 20, 3600))) return tooMany();
     const c = await zipToCoords(b.homeZip);
     if (!c) return Response.json({ error: "zip_not_found" }, { status: 400 });
     add("home_zip", b.homeZip); add("home_lat", c.lat); add("home_lng", c.lng);

@@ -152,10 +152,41 @@ function expandEvent(props: Prop[], window: { from: Date; to: Date }): Busy[] {
   return acc;
 }
 
-// Calendar links: webcal:// -> https://, and only public http(s) addresses
+// Calendar links: webcal:// -> https://, and only the big calendar providers' secret iCal addresses.
+// An allowlist (instead of blocking private IPs) means a link can't be used to reach our own servers.
+const CALENDAR_HOSTS = [/^calendar\.google\.com$/, /^p\d+-caldav\.icloud\.com$/, /(^|\.)icloud\.com$/,
+  /^outlook\.office365\.com$/, /^outlook\.live\.com$/, /^outlook\.office\.com$/];
 export function normalizeCalendarUrl(raw: string) {
   const url = new URL(raw.trim().replace(/^webcals?:\/\//i, "https://"));
-  if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("bad_url");
-  if (/^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(url.hostname)) throw new Error("bad_url");
+  url.protocol = "https:";
+  if (url.username || url.password || (url.port && url.port !== "443")) throw new Error("bad_url");
+  if (!CALENDAR_HOSTS.some((h) => h.test(url.hostname.toLowerCase()))) throw new Error("bad_host");
   return url.toString();
+}
+
+// Fetch a calendar link: no following redirects off the allowlist, and stop reading past maxBytes.
+export async function fetchCalendar(raw: string, maxBytes: number) {
+  let url = normalizeCalendarUrl(raw);
+  for (let hop = 0; hop < 3; hop++) {
+    const res = await fetch(url, { signal: AbortSignal.timeout(8000), redirect: "manual" });
+    if (res.status >= 300 && res.status < 400) {
+      const next = res.headers.get("location");
+      if (!next) throw new Error("link_failed");
+      url = normalizeCalendarUrl(new URL(next, url).toString()); // re-checked every hop
+      continue;
+    }
+    if (!res.ok || !res.body) throw new Error("link_failed");
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > maxBytes) { await reader.cancel(); throw new Error("too_big"); }
+      chunks.push(value);
+    }
+    return Buffer.concat(chunks).toString("utf8");
+  }
+  throw new Error("link_failed");
 }

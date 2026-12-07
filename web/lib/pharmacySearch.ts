@@ -1,8 +1,8 @@
 // lib/pharmacySearch.ts: walk-in pharmacies near you.
-// 1) Typesense "pharmacies" collection (loaded by scripts/import-pharmacies.ts): geo search, closest first, with
-//    name/street search and distances.
-// 2) If Typesense isn't loaded for that area (or is down): live CMS NPI Registry lookup by ZIP, closest ZIPs first.
-import { typesenseSearch } from "./typesense";
+// 1) Postgres pharmacy_cache table (db/v7-hardening.sql): closest first within 25 miles, with name/street search
+//    (pg_trgm, so small typos still match) and distances.
+// 2) If that area isn't cached yet: live CMS NPI Registry lookup by ZIP, closest ZIPs first, then saved to the cache.
+import { query } from "./db";
 
 export type PharmacyHit = { npi: string; name: string; address: string; phone: string | null; zip: string; miles?: number };
 
@@ -80,40 +80,49 @@ async function npiNear(zip: string, center: [number, number] | null, max = 25) {
 }
 
 async function cacheArea(area: PharmacyHit[], coords: Map<string, [number, number] | null>) {
-  if (!process.env.TYPESENSE_ADMIN_KEY) return;
-  const { typesenseAdmin } = await import("./typesense");
-  const docs = area.filter((p) => coords.get(p.zip)).map((p) => {
+  const rows = area.filter((p) => coords.get(p.zip)).map((p) => {
     const [street, city, stateZip] = p.address.split(", ");
-    return { id: p.npi, name: p.name, street, city: city ?? "", state: (stateZip ?? "").split(" ")[0], zip: p.zip, phone: p.phone ?? "", chain: "", location: coords.get(p.zip)! };
+    const [lat, lng] = coords.get(p.zip)!;
+    return [p.npi, p.name, street ?? "", city ?? "", (stateZip ?? "").split(" ")[0], p.zip, p.phone, lat, lng];
   });
-  if (docs.length) await typesenseAdmin.collections("pharmacies").documents().import(docs, { action: "emplace" });
+  for (let i = 0; i < rows.length; i += 100) {
+    const chunk = rows.slice(i, i + 100);
+    const values = chunk.map((_, r) => `(${Array.from({ length: 9 }, (_, c) => `$${r * 9 + c + 1}`).join(", ")})`).join(", ");
+    await query(
+`INSERT INTO pharmacy_cache (npi, pharmacy_name, street, city, state, zip, phone, lat, lng)
+VALUES ${values}
+ON CONFLICT (npi) DO UPDATE SET pharmacy_name = EXCLUDED.pharmacy_name, street = EXCLUDED.street, city = EXCLUDED.city, state = EXCLUDED.state, zip = EXCLUDED.zip, phone = EXCLUDED.phone, lat = EXCLUDED.lat, lng = EXCLUDED.lng, updated_at = now()`,
+      chunk.flat());
+  }
 }
 
 // Center point for a ZIP: from a pharmacy we already have in that ZIP, else the free ZIP lookup
 async function zipCenter(zip: string): Promise<[number, number] | null> {
   try {
-    const r: any = await typesenseSearch.collections("pharmacies").documents().search({ q: "*", filter_by: `zip:=${zip}`, per_page: 1 });
-    const loc = r.hits?.[0]?.document?.location;
-    if (loc) return [loc[0], loc[1]];
-  } catch { /* not loaded */ }
+    const [row] = await query<{ lat: number; lng: number }>(
+`SELECT pc.lat, pc.lng
+FROM pharmacy_cache pc
+WHERE pc.zip = $1
+LIMIT 1`, [zip]);
+    if (row) return [row.lat, row.lng];
+  } catch { /* table not created yet */ }
   return zipCoords(zip);
 }
 
-async function typesenseNear(lat: number, lng: number, q: string, max: number): Promise<PharmacyHit[] | null> {
+// Closest cached pharmacies within ~25 miles. A box first (uses the index), then exact distance.
+async function cachedNear(lat: number, lng: number, q: string, max: number): Promise<PharmacyHit[] | null> {
   try {
-    const r: any = await typesenseSearch.collections("pharmacies").documents().search({
-      q: q || "*", query_by: "name,street,city,chain", prefix: true, num_typos: 1,
-      filter_by: `location:(${lat}, ${lng}, 40 km)`,
-      sort_by: `location(${lat}, ${lng}):asc`,
-      per_page: max,
-    });
-    return (r.hits ?? []).map((h: any) => {
-      const d = h.document;
-      return { npi: d.id, name: d.name, zip: d.zip, phone: d.phone || null, address: `${d.street}, ${d.city}, ${d.state} ${d.zip}`,
-        miles: h.geo_distance_meters?.location != null ? Math.round((h.geo_distance_meters.location / 1609.34) * 10) / 10 : undefined };
-    });
+    const rows = await query<{ npi: string; pharmacy_name: string; street: string; city: string; state: string; zip: string; phone: string | null; miles: number }>(
+`SELECT pc.npi, pc.pharmacy_name, pc.street, pc.city, pc.state, pc.zip, pc.phone, round((3958.8 * 2 * asin(sqrt(power(sin(radians(pc.lat - $1) / 2), 2) + cos(radians($1)) * cos(radians(pc.lat)) * power(sin(radians(pc.lng - $2) / 2), 2))))::numeric, 1)::float AS miles
+FROM pharmacy_cache pc
+WHERE pc.lat BETWEEN $1 - 0.37 AND $1 + 0.37
+AND pc.lng BETWEEN $2 - 0.45 AND $2 + 0.45
+AND ($3 = '' OR pc.pharmacy_name ILIKE '%' || $3 || '%' OR pc.street ILIKE '%' || $3 || '%' OR similarity(pc.pharmacy_name, $3) > 0.3)
+ORDER BY miles, pc.pharmacy_name
+LIMIT $4`, [lat, lng, q, max]);
+    return rows.map((r) => ({ npi: r.npi, name: r.pharmacy_name, zip: r.zip, phone: r.phone, address: `${r.street}, ${r.city}, ${r.state} ${r.zip}`, miles: r.miles }));
   } catch (e) {
-    console.error("pharmacy search: Typesense unavailable", (e as Error)?.message);
+    console.error("pharmacy search: cache unavailable", (e as Error)?.message);
     return null;
   }
 }
@@ -123,7 +132,7 @@ export async function pharmaciesNear(opts: { zip?: string | null; lat?: number |
   const zip = opts.zip && /^\d{5}$/.test(opts.zip) ? opts.zip : null;
   const center = zip ? await zipCenter(zip) : opts.lat != null && opts.lng != null ? [opts.lat, opts.lng] as [number, number] : null;
   if (center) {
-    const hits = await typesenseNear(center[0], center[1], q, max);
+    const hits = await cachedNear(center[0], center[1], q, max);
     if (hits && hits.length) return hits;
   }
   // Nothing loaded for this area yet: ask the registry directly (by ZIP), filtering by the search words here

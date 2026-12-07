@@ -14,7 +14,9 @@ const API = (process.env.CONTINUITY_API_URL || 'http://localhost:3000').replace(
 const AGENT_KEY = process.env.AGENT_API_KEY || '';
 // Who is calling. Web calls (the "Talk to Continuity" button) carry the signed-in user's id in the job metadata.
 // A call without a signed-in user (none in the app today) only gets general help: no care plan, no saving visits.
-const FALLBACK_USER_ID = Number(process.env.CONTINUITY_USER_ID || 0) || null;
+// Only for local demos: set CONTINUITY_DEMO_FALLBACK=1 to let calls with no signed-in user use CONTINUITY_USER_ID.
+// Leave it unset in production so a phone/FaceTime caller never lands in someone's account.
+const FALLBACK_USER_ID = process.env.CONTINUITY_DEMO_FALLBACK === '1' ? (Number(process.env.CONTINUITY_USER_ID || 0) || null) : null;
 function callInfo(ctx) {
   try {
     const m = JSON.parse(ctx.job?.metadata || '{}');

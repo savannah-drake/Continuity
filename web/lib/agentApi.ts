@@ -1,9 +1,14 @@
 // lib/agentApi.ts
 // The FaceTime agent calls /api/agent/* with header "x-agent-key: <AGENT_API_KEY>".
 // Anything without the right key is refused, so random visitors can't book slots.
+import { createHash, timingSafeEqual } from "node:crypto";
+
+const digest = (s: string) => createHash("sha256").update(s).digest();
 export function agentAuthorized(req: Request) {
   const expected = process.env.AGENT_API_KEY;
-  return !!expected && req.headers.get("x-agent-key") === expected;
+  const got = req.headers.get("x-agent-key");
+  if (!expected || expected.length < 24 || !got) return false;
+  return timingSafeEqual(digest(got), digest(expected)); // same length always, no timing leak
 }
 
 export const unauthorized = () => Response.json({ error: "unauthorized" }, { status: 401 });

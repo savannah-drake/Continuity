@@ -6,7 +6,8 @@ import { deleteAccount } from "@/lib/account";
 export async function DELETE() {
   const userId = await getSessionUserId();
   if (!userId) return unauthorizedJson();
-  await deleteAccount(userId);
+  try { await deleteAccount(userId); }
+  catch (e) { console.error("account delete failed", e); return Response.json({ error: "delete_failed" }, { status: 500 }); }
   const res = NextResponse.json({ ok: true });
   res.cookies.delete(SESSION_COOKIE);
   return res;

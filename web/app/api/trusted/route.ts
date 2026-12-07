@@ -4,6 +4,7 @@ import { getSessionUserId, unauthorizedJson } from "@/lib/session";
 import { query } from "@/lib/db";
 import { sendEmail } from "@/lib/notify";
 import { copyFor, isLang } from "@/lib/copy";
+import { allow, tooMany } from "@/lib/rateLimit";
 
 export async function PUT(req: Request) {
   const userId = await getSessionUserId();
@@ -16,12 +17,14 @@ export async function PUT(req: Request) {
 `SELECT t.email
 FROM trusted_contacts t
 WHERE t.user_id = $1`, [userId]);
+  if (before?.email !== email && !(await allow(`trusted-change:${userId}`, 3, 86400))) return tooMany();
   await query(
 `INSERT INTO trusted_contacts (user_id, contact_name, email)
 VALUES ($1, $2, $3)
 ON CONFLICT (user_id) DO UPDATE SET contact_name = EXCLUDED.contact_name, email = EXCLUDED.email`, [userId, name, email]);
   let introSent = false;
   if (before?.email !== email) {
+    // Each new address gets an email from us; trusted-change above caps this at 3 a day (stops using it to spam strangers)
     const [u] = await query<{ display_name: string | null; preferred_language: string | null }>(
 `SELECT u.display_name, u.preferred_language
 FROM users u

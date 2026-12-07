@@ -20,6 +20,9 @@ export type MedInput = {
 };
 
 const todayET = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+// "YYYY-MM-DD" that is a real day (2026-02-31 is not)
+const realDate = (v: unknown): v is string =>
+  typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
 const validTime = (t?: string | null) => (t && /^([01]\d|2[0-3]):[0-5]\d$/.test(t) ? t : null);
 
 export function cleanMed(raw: any): MedInput | null {
@@ -30,7 +33,7 @@ export function cleanMed(raw: any): MedInput | null {
     label,
     daysSupplyRemaining: Math.round(days),
     refillsRemaining: Math.max(0, Math.min(20, Math.round(Number(raw?.refillsRemaining) || 0))),
-    rxExpiresOn: /^\d{4}-\d{2}-\d{2}$/.test(raw?.rxExpiresOn ?? "") ? raw.rxExpiresOn : null,
+    rxExpiresOn: realDate(raw?.rxExpiresOn) ? raw.rxExpiresOn : null,
     requiresAppointmentForRenewal: raw?.requiresAppointmentForRenewal !== false,
     bookingLeadDays: Math.max(1, Math.min(120, Math.round(Number(raw?.bookingLeadDays) || 14))),
     reminderTime: validTime(raw?.reminderTime),

@@ -1,6 +1,4 @@
-import { query } from "@/lib/db";
-
+// GET /api/health: is the app up? No database call, so it can't be used to load the database.
 export async function GET() {
-  const rows = await query("SELECT now() AS db_time, (SELECT count(*) FROM providers) AS provider_count");
-  return Response.json(rows[0]);
+  return Response.json({ ok: true, time: new Date().toISOString() });
 }

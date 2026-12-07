@@ -14,7 +14,8 @@ export async function POST(req: Request) {
   await query(
 `INSERT INTO push_subscriptions (endpoint, user_id, p256dh, auth)
 VALUES ($1, $2, $3, $4)
-ON CONFLICT (endpoint) DO UPDATE SET user_id = EXCLUDED.user_id, p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth`, [endpoint, userId, p256dh, auth]);
+ON CONFLICT (endpoint) DO UPDATE SET p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth
+WHERE push_subscriptions.user_id = EXCLUDED.user_id`, [endpoint, userId, p256dh, auth]);
   return Response.json({ ok: true });
 }
 

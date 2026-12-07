@@ -6,7 +6,8 @@
 // Only busy start/end times are saved. Titles, places, notes and attendees are never stored.
 import { NextRequest } from "next/server";
 import { saveCalendar, clearCalendar, calendarSummary, busyBetween } from "@/lib/busy";
-import { normalizeCalendarUrl } from "@/lib/calendar";
+import { fetchCalendar } from "@/lib/calendar";
+import { allow, tooMany } from "@/lib/rateLimit";
 import { getSessionUserId, unauthorizedJson } from "@/lib/session";
 
 const MAX_BYTES = 2_000_000;
@@ -37,12 +38,12 @@ export async function POST(req: NextRequest) {
 
   let ics: string = typeof body.ics === "string" ? body.ics : "";
   if (!ics && typeof body.url === "string" && body.url.trim()) {
+    if (!(await allow(`calendar-link:${userId}`, 10, 3600))) return tooMany();
     try {
-      const res = await fetch(normalizeCalendarUrl(body.url), { signal: AbortSignal.timeout(8000), redirect: "follow" });
-      if (!res.ok) return Response.json({ error: "link_failed" }, { status: 400 });
-      ics = await res.text();
-    } catch {
-      return Response.json({ error: "link_failed" }, { status: 400 });
+      ics = await fetchCalendar(body.url, MAX_BYTES);
+    } catch (e) {
+      const why = (e as Error)?.message === "bad_host" ? "unsupported_calendar_link" : "link_failed";
+      return Response.json({ error: why }, { status: 400 });
     }
   }
   if (!ics || ics.length > MAX_BYTES || !ics.includes("BEGIN:VCALENDAR")) {

@@ -1,8 +1,11 @@
 // app/api/insights/route.ts
 // GET /api/insights -> last 21 days from Tiger continuous aggregates (booking_daily, call_daily).
 import { query } from "@/lib/db";
+import { getSessionUserId, unauthorizedJson } from "@/lib/session";
 
 export async function GET() {
+  // Signed-in only: usage numbers aren't public
+  if (!(await getSessionUserId())) return unauthorizedJson();
   try {
     const bookings = await query<{ day: string; source: string; confirmed: string }>(
 `SELECT to_char(bd.bucket_day, 'YYYY-MM-DD') AS day, CASE WHEN bd.event_source LIKE '%facetime%' THEN 'facetime' ELSE 'web' END AS source, sum(bd.event_count) AS confirmed

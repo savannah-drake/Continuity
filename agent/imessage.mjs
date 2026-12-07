@@ -16,11 +16,15 @@ const CHERT = (process.env.CHERT_API_BASE || 'https://console.trychert.com/api/v
 const CHERT_SECRET = process.env.CHERT_SIGNING_SECRET || '';
 const API = (process.env.CONTINUITY_API_URL || 'http://localhost:3000').replace(/\/$/, '');
 const AGENT_KEY = process.env.AGENT_API_KEY || '';
-const USER_ID = Number(process.env.CONTINUITY_USER_ID || 1);
+// The account these texts belong to. Only messages from CONTINUITY_PHONE (that account's own phone) get its care plan;
+// anyone else who texts gets general help (find_support) only.
+const USER_ID = Number(process.env.CONTINUITY_USER_ID || 0) || null;
 const DEMO_PHONE = process.env.CONTINUITY_PHONE || '';
 const MODEL = process.env.GEMINI_TEXT_MODEL || 'gemini-2.5-flash';
 
 if (!CHERT_SECRET) { console.error('Missing CHERT_SIGNING_SECRET in .env.local'); process.exit(1); }
+const digits = (p) => String(p ?? '').replace(/\D/g, '').slice(-10);
+const isOwner = (phone) => Boolean(USER_ID && DEMO_PHONE && digits(phone) && digits(phone) === digits(DEMO_PHONE));
 const ai = new GoogleGenAI({ apiKey: process.env.GOOGLE_API_KEY });
 
 // ---- Continuity API (same routes the FaceTime agent uses)
@@ -53,54 +57,32 @@ const systemInstruction = instructions + TEXTING_RULES;
 
 const functionDeclarations = [
   { name: 'get_care_status', description: "Get the person's care plan: days of medication left, when to book the next psychiatry visit, therapy timing, upcoming appointments.", parameters: { type: 'object', properties: {} } },
-  { name: 'find_appointments', description: 'Find in-network openings before their deadline, soonest first. Returns numbered options.',
-    parameters: { type: 'object', properties: {
-      provider_type: { type: 'string', enum: ['psychiatrist', 'therapist'] },
-      video_only: { type: 'boolean' },
-      language: { type: 'string', description: 'e.g. Spanish' },
-      in_their_words: { type: 'string', description: '1-3 key words they used for who they want, e.g. counselor, shrink, ADHD, terapeuta, Dr. Reyes' } }, required: ['provider_type'] } },
   { name: 'find_support', description: 'Find the best-fit help line for their situation (vetted list: 988, 911, Poison Control, Crisis Text Line, Trevor Project, Emory CAPS). Crisis needs always return 988 first.',
     parameters: { type: 'object', properties: { what_they_need: { type: 'string' }, spanish: { type: 'boolean' } }, required: ['what_they_need'] } },
-  { name: 'book_appointment', description: 'Send an appointment request for one of the numbered options (holds the time; the office confirms). Call as soon as they agree.',
-    parameters: { type: 'object', properties: { option_number: { type: 'number' } }, required: ['option_number'] } },
 ];
 
 // ---- One conversation per phone number (kept in memory while this runs)
 const convos = new Map(); // phone -> { contents: [], lastOptions: [] }
 const convo = (phone) => convos.get(phone) ?? convos.set(phone, { contents: [], lastOptions: [] }).get(phone);
 
-async function runTool(c, name, args) {
-  if (name === 'get_care_status') return api(`/api/agent/status?userId=${USER_ID}`);
-  if (name === 'find_appointments') {
-    const qs = new URLSearchParams({ userId: String(USER_ID), type: args.provider_type });
-    if (args.video_only) qs.set('telehealth', '1');
-    if (args.language) qs.set('language', args.language);
-    if (args.in_their_words) qs.set('q', args.in_their_words);
-    const data = await api(`/api/agent/slots?${qs}`);
-    c.lastOptions = data.options || [];
-    return { deadline: data.deadline, note: data.note,
-      options: c.lastOptions.map((o, i) => ({ option_number: i + 1, provider: o.provider, when: o.when, video_visit: o.video_visit, length_minutes: o.length_minutes, fits_your_calendar: o.fits_your_calendar })) };
-  }
+async function runTool(c, name, args, owner) {
+  if (name === 'get_care_status') return owner ? api(`/api/agent/status?userId=${USER_ID}`) : { signed_in: false, note: 'This number is not linked to a Continuity account. Offer general help and find_support only.' };
   if (name === 'find_support') {
     const r = await fetch(`${API}/api/support?${new URLSearchParams({ q: args.what_they_need, lang: args.spanish ? 'es' : 'en', student: '1', limit: '3' })}`);
     const data = await r.json().catch(() => ({ resources: [] }));
     return { crisis: data.crisis, resources: (data.resources || []).map((x) => ({ name: args.spanish ? x.name_es : x.name, how: args.spanish ? x.how_es : x.how })) };
   }
-  if (name === 'book_appointment') {
-    const option = c.lastOptions[Number(args.option_number) - 1];
-    if (!option) return { booked: false, reason: 'unknown_option', hint: 'Call find_appointments first.' };
-    return api('/api/agent/book', { method: 'POST', body: JSON.stringify({ userId: USER_ID, slotId: option.slot_id }) });
-  }
   return { error: `unknown tool ${name}` };
 }
 
 async function reply(phone, text) {
+  const owner = isOwner(phone);
   const c = convo(phone);
   c.contents.push({ role: 'user', parts: [{ text }] });
   for (let step = 0; step < 5; step++) {
     const res = await ai.models.generateContent({
       model: MODEL, contents: c.contents,
-      config: { systemInstruction, tools: [{ functionDeclarations }] },
+      config: { systemInstruction, tools: [{ functionDeclarations: owner ? functionDeclarations : functionDeclarations.filter((f) => f.name === 'find_support') }] },
     });
     const calls = res.functionCalls ?? [];
     const modelContent = res.candidates?.[0]?.content;
@@ -110,7 +92,7 @@ async function reply(phone, text) {
     for (const call of calls) {
       console.log(`  tool: ${call.name}`, call.args ?? {});
       let result;
-      try { result = await runTool(c, call.name, call.args ?? {}); } catch (e) { result = { error: String(e.message || e) }; }
+      try { result = await runTool(c, call.name, call.args ?? {}, owner); } catch (e) { result = { error: String(e.message || e) }; }
       parts.push({ functionResponse: { name: call.name, response: { result } } });
     }
     c.contents.push({ role: 'user', parts });
@@ -178,7 +160,7 @@ async function listen() {
 
 // ---- Proactive reminder (the demo opener)
 async function remind() {
-  if (!DEMO_PHONE) { console.error('Set CONTINUITY_PHONE in .env.local'); return; }
+  if (!DEMO_PHONE || !USER_ID) { console.error('Set CONTINUITY_PHONE and CONTINUITY_USER_ID in .env.local'); return; }
   const status = await api(`/api/agent/status?userId=${USER_ID}`);
   const name = status.name || 'there';
   const by = status.medication?.book_psychiatry_visit_by;

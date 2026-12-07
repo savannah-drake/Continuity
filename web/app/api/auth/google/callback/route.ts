@@ -23,8 +23,7 @@ export async function GET(req: NextRequest) {
     if (!tokens.id_token) throw new Error("no id_token");
     const g = readIdToken(tokens.id_token);
 
-    // Already signed in (e.g. connecting the calendar from Profile)? Link Google to that account,
-    // except the shared demo account: nobody's real Google account should get attached to it.
+    // Already signed in (e.g. connecting the calendar from Profile)? Link Google to that account.
     const signedIn = readSessionValue(req.cookies.get(SESSION_COOKIE)?.value);
     const current = signedIn || null;
     let userId: number;
