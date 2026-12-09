@@ -44,6 +44,33 @@ export const sessionCookie = (userId: number, secure: boolean) => ({
   httpOnly: true, secure, sameSite: "lax" as const, path: "/", maxAge: MAX_AGE,
 });
 
+// Half signed in: the password was right, the phone code isn't in yet. Short-lived, and it can't open any page.
+export const MFA_COOKIE = "cn_mfa";
+const MFA_AGE = 60 * 10;
+export type MfaState = { uid: number; phone?: string; dev?: string };
+const signMfa = (payload: string) => b64url(createHmac("sha256", secret()).update(`mfa:${payload}`).digest());
+export function makeMfaValue(s: MfaState) {
+  const payload = b64url(Buffer.from(JSON.stringify({ ...s, exp: Math.floor(Date.now() / 1000) + MFA_AGE })));
+  return `${payload}.${signMfa(payload)}`;
+}
+export function readMfaValue(value: string | undefined | null): MfaState | null {
+  if (!value) return null;
+  const [payload, sig] = value.split(".");
+  if (!payload || !sig) return null;
+  const expected = Buffer.from(signMfa(payload));
+  const got = Buffer.from(sig);
+  if (expected.length !== got.length || !timingSafeEqual(expected, got)) return null;
+  try {
+    const { uid, phone, dev, exp } = JSON.parse(Buffer.from(payload, "base64url").toString());
+    if (!Number.isInteger(uid) || uid <= 0 || exp < Date.now() / 1000) return null;
+    return { uid, phone, dev };
+  } catch { return null; }
+}
+export const mfaCookie = (s: MfaState, secure: boolean) => ({
+  name: MFA_COOKIE, value: makeMfaValue(s),
+  httpOnly: true, secure, sameSite: "lax" as const, path: "/", maxAge: MFA_AGE,
+});
+
 export const unauthorizedJson = () => Response.json({ error: "signed_out" }, { status: 401 });
 
 // AES-256-GCM for secrets we must keep (Google refresh tokens). Key is derived from SESSION_SECRET.

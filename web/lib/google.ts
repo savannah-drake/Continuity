@@ -48,7 +48,7 @@ export function readIdToken(idToken: string) {
   if (claims.aud !== clientId()) throw new Error("id_token audience mismatch");
   if (!["accounts.google.com", "https://accounts.google.com"].includes(claims.iss)) throw new Error("id_token issuer mismatch");
   if (claims.exp * 1000 < Date.now()) throw new Error("id_token expired");
-  return { sub: String(claims.sub), email: claims.email as string | undefined, name: (claims.given_name || claims.name) as string | undefined };
+  return { sub: String(claims.sub), email: claims.email as string | undefined, emailVerified: claims.email_verified === true || claims.email_verified === "true", name: (claims.given_name || claims.name) as string | undefined };
 }
 
 // ---- Stored calendar connection

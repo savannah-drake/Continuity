@@ -23,7 +23,8 @@ export async function GET(req: NextRequest) {
     if (!tokens.id_token) throw new Error("no id_token");
     const g = readIdToken(tokens.id_token);
 
-    // Already signed in (e.g. connecting the calendar from Profile)? Link Google to that account.
+    // Already signed in (e.g. connecting the calendar from Profile)? Link Google to that account,
+    // except the shared demo account: nobody's real Google account should get attached to it.
     const signedIn = readSessionValue(req.cookies.get(SESSION_COOKIE)?.value);
     const current = signedIn || null;
     let userId: number;
@@ -41,12 +42,29 @@ SET google_sub = $2, email = coalesce(email, $3)
 WHERE user_id = $1`, [current, g.sub, g.email ?? null]);
       userId = current;
     } else {
-      const [created] = await query<{ user_id: number }>(
+      // Same email already has an email + password account? Google has confirmed the address, so link them.
+      // If that account never confirmed its email, its password could have been set by someone else: clear it.
+      const [byEmail] = g.email && g.emailVerified ? await query<{ user_id: number; email_verified_at: string | null }>(
+`SELECT u.user_id, u.email_verified_at
+FROM users u
+WHERE lower(u.email) = lower($1)
+AND u.google_sub IS NULL`, [g.email]) : [];
+      if (byEmail) {
+        await query(
+`UPDATE users
+SET google_sub = $2,
+password_hash = CASE WHEN email_verified_at IS NULL THEN NULL ELSE password_hash END,
+email_verified_at = coalesce(email_verified_at, now())
+WHERE user_id = $1`, [byEmail.user_id, g.sub]);
+        userId = byEmail.user_id;
+      } else {
+        const [created] = await query<{ user_id: number }>(
 `INSERT INTO users (google_sub, email, display_name)
 VALUES ($1, $2, $3)
 RETURNING user_id`, [g.sub, g.email ?? null, g.name ?? null]);
-      userId = created.user_id;
-      isNew = true;
+        userId = created.user_id;
+        isNew = true;
+      }
     }
 
     // Calendar: only if Google gave us a refresh token and the calendar permissions were actually granted

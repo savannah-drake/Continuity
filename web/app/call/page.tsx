@@ -6,6 +6,8 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { redirect } from "next/navigation";
+import { AGENT_ON } from "@/lib/features";
 import { useLang } from "@/lib/i18n";
 import { useMe } from "@/lib/useMe";
 import { Scallop, inkBtn, outlineBtn, smallOutlineBtn, toneBg, type Tone } from "@/components/ui";
@@ -86,6 +88,11 @@ type Mode = "voice" | "text";
 type Msg = { id: string; who: "agent" | "user"; text: string };
 
 export default function CallPage() {
+  if (!AGENT_ON) redirect("/");
+  return <Call />;
+}
+
+function Call() {
   const lang = useLang();
   const L = T[lang];
   const { state } = useMe();

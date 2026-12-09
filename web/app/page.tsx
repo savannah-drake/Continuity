@@ -1,5 +1,5 @@
 // app/page.tsx: Home. One clear list of what's next (every medication, therapy, the next visit),
-// a "Talk to Continuity" voice call, and a quick mood check-in. Signed out: Welcome with Google sign-in.
+// a "Talk to Continuity" voice call, and a quick mood check-in. Signed out: Welcome with Google or email sign-in.
 "use client";
 import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
@@ -8,7 +8,8 @@ import { useCopy, useLang, setLang } from "@/lib/i18n";
 import { LANGS, localeFor, type Lang } from "@/lib/copy";
 import { useMe, visitLine, fmtShort, fmtSlot, bookingHref } from "@/lib/useMe";
 import { Screen, BottomNav, Scallop, SectionTitle, toneBg, statusTone, inkBtn, outlineBtn, smallInkBtn, smallOutlineBtn, type Tone } from "@/components/ui";
-import { ArrowIcon, PhoneIcon } from "@/components/icons";
+import { ArrowIcon, PhoneIcon, MailIcon, GoogleMark } from "@/components/icons";
+import { AGENT_ON } from "@/lib/features";
 
 const diffFromToday = (today: string, d: string) =>
   Math.round((new Date(`${d}T00:00:00Z`).getTime() - new Date(`${today}T00:00:00Z`).getTime()) / 86_400_000);
@@ -68,7 +69,7 @@ function Home() {
         {H.tagline1}<br /><span className="font-medium italic">{H.tagline2}</span>
       </h1>
 
-      {/* Voice call in the browser */}
+      {/* Voice call in the browser (button disabled while the AI assistant is off: lib/features.ts) */}
       <section className="mb-5 flex items-center gap-4 rounded-[30px] bg-lavender p-5">
         <Scallop size={86} tone="white">
           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -79,7 +80,9 @@ function Home() {
             <p className="font-display text-[22px] font-semibold leading-tight text-navy">{H.talkTitle}</p>
             <p className="mt-1 text-[13px] text-[#3E3470]">{H.talkHelp}</p>
           </div>
-          <Link href="/call" className={inkBtn}>{H.start}<ArrowIcon size={18} /></Link>
+          {AGENT_ON
+            ? <Link href="/call" className={inkBtn}>{H.start}<ArrowIcon size={18} /></Link>
+            : <button type="button" disabled aria-disabled="true" className={`${inkBtn} cursor-not-allowed hover:brightness-100`}>{H.talkOff}</button>}
         </div>
       </section>
 
@@ -217,25 +220,18 @@ function Welcome() {
 
       <div className="mt-auto space-y-3.5 pt-8">
         {signin && <p className="text-center text-sm text-coral">{signin === "cancelled" ? A.cancelled : A.failed}</p>}
+        {params.get("email") && <p className="text-center text-sm font-semibold text-navy">{params.get("email") === "confirmed" ? COPY.signin.emailConfirmed : COPY.signin.errors.link_expired}</p>}
         <a href="/api/auth/google" className="flex h-14 w-full items-center justify-center gap-3 rounded-full bg-navy text-[16px] font-bold text-white hover:brightness-110">
           <span className="flex h-7 w-7 items-center justify-center rounded-full bg-white"><GoogleMark /></span> {A.google}
         </a>
+        <Link href="/signin" className="flex h-14 w-full items-center justify-center gap-3 rounded-full border-[1.5px] border-navy bg-white text-[16px] font-bold text-navy hover:bg-mist">
+          <MailIcon size={22} /> {COPY.signin.withEmail}
+        </Link>
         <p className="flex justify-center gap-5 text-[13px] text-muted">
           <Link href="/privacy" className="underline">{COPY.profile.privacyLink}</Link>
           <Link href="/terms" className="underline">{COPY.profile.termsLink}</Link>
         </p>
       </div>
     </main>
-  );
-}
-
-function GoogleMark() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden>
-      <path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.6 5.4 2.7 13.3l7.9 6.1C12.5 13.6 17.8 9.5 24 9.5z" />
-      <path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.3 5.5-4.8 7.2l7.6 5.9c4.4-4.1 7-10.1 7-17.6z" />
-      <path fill="#FBBC05" d="M10.6 28.6A14.6 14.6 0 0 1 9.5 24c0-1.6.3-3.2.8-4.6l-7.9-6.1A24 24 0 0 0 0 24c0 3.9.9 7.5 2.6 10.7l8-6.1z" />
-      <path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.6-5.9c-2.1 1.4-4.9 2.3-8.3 2.3-6.2 0-11.5-4.1-13.4-9.8l-8 6.1C6.6 42.6 14.6 48 24 48z" />
-    </svg>
   );
 }
